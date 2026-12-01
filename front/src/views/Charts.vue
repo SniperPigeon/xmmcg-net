@@ -50,10 +50,11 @@
         @submit.prevent="upload"
       >
         <el-form-item label="曲名" prop="title" required>
-          <el-input v-model="form.title" maxlength="200" placeholder="请输入曲名" />
-        </el-form-item>
-        <el-form-item label="谱师名义" prop="designer" required>
-          <el-input v-model="form.designer" maxlength="100" placeholder="请输入谱师名义" />
+          <el-input
+            :model-value="form.title"
+            readonly
+            placeholder="选择 maidata.txt 后自动解析曲名"
+          />
         </el-form-item>
         <el-form-item v-if="submissionStatus.allow_collaboration" label="合作谱师">
           <el-select
@@ -306,8 +307,10 @@ const downloading = ref(null),
   formRef = ref(null)
 const form = reactive({ title: '', designer: '' })
 const formRules = {
-  title: [{ required: true, whitespace: true, message: '请输入曲名', trigger: 'blur' }],
-  designer: [{ required: true, whitespace: true, message: '请输入谱师名义', trigger: 'blur' }],
+  title: [
+    { required: true, whitespace: true, message: '请在 maidata.txt 中填写 &title 曲名' },
+    { max: 200, message: 'maidata.txt 中的曲名不能超过 200 个字符' },
+  ],
 }
 const submissionStatus = ref(null),
   collaboratorIds = ref([]),
@@ -381,7 +384,7 @@ const fileFields = [
     required: true,
     icon: Document,
     button: '选择谱面',
-    tip: 'maidata.txt 谱面文件，曲名与谱师名义请在上方填写',
+    tip: 'maidata.txt 谱面文件，曲名自动读取文件中的 &title',
   },
   {
     name: 'audio_file',
@@ -426,9 +429,29 @@ const syncTypes = {
   failed: 'danger',
   disabled: 'info',
 }
+let chartMetadataPromise = Promise.resolve()
+const readChartMetadata = async (file) => {
+  try {
+    const buffer = await file.arrayBuffer()
+    const content = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+    if (files.chart_file !== file) return
+    form.title = content.match(/^\s*&title=([^\r\n]*)/m)?.[1].trim() || ''
+    form.designer = content.match(/^\s*&des=([^\r\n]*)/m)?.[1].trim() || ''
+  } catch {
+    if (files.chart_file === file) ElMessage.error('无法读取谱面，请选择 UTF-8 编码的 maidata.txt')
+  }
+}
 const setFile = (name, uploadFile) => {
   files[name] = uploadFile?.raw || null
   submissionKey = crypto.randomUUID()
+  if (name === 'chart_file') {
+    form.title = ''
+    form.designer = ''
+    formRef.value?.clearValidate('title')
+    chartMetadataPromise = files.chart_file
+      ? readChartMetadata(files.chart_file)
+      : Promise.resolve()
+  }
 }
 // limit=1 时再次选择文件会触发 exceed，直接替换为新文件
 const replaceFile = (name, list) => {
@@ -455,7 +478,7 @@ const switchTab = () => {
   load()
 }
 const upload = async () => {
-  if (!(await formRef.value.validate().catch(() => false))) return
+  if (uploading.value) return
   const missing = fileFields.find((field) => field.required && !files[field.name])
   if (missing) {
     ElMessage.warning(`请选择${missing.label}`)
@@ -463,10 +486,12 @@ const upload = async () => {
   }
   uploading.value = true
   try {
+    await chartMetadataPromise
+    if (!(await formRef.value.validate().catch(() => false))) return
     const data = new FormData()
     for (const [name, file] of Object.entries(files)) if (file) data.append(name, file)
-    data.append('title', form.title.trim())
-    data.append('designer', form.designer.trim())
+    data.append('title', form.title)
+    data.append('designer', form.designer || currentUser.value.username)
     data.append('submission_key', submissionKey)
     for (const id of collaboratorIds.value) data.append('collaborator_ids', id)
     await submitChart(data)
