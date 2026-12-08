@@ -6,6 +6,7 @@ import random
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models.functions import Coalesce
 from rest_framework import serializers
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from users.models import identity_id
@@ -29,25 +30,24 @@ def reviewable_charts(competition):
 
 
 def review_display_titles(competition):
+    """整届序号与同名组内序号共用投稿顺序，不随评委的可见任务变化。"""
     charts = list(
-        Chart.objects.filter(competition=competition, status="submitted").values(
-            "id", "title", "maidata_designer"
-        )
+        Chart.objects.filter(competition=competition, status="submitted")
+        .order_by(Coalesce("submitted_at", "created_at"), "created_at", "pk")
+        .values("id", "title", "maidata_designer")
     )
     title_counts = Counter(chart["title"] for chart in charts)
-    alias_counts = Counter(
-        (chart["title"], chart["maidata_designer"]) for chart in charts
-    )
+    title_positions = Counter()
     result = {}
-    for chart in charts:
-        if title_counts[chart["title"]] < 2:
-            continue
-        alias = chart["maidata_designer"]
-        if not alias:
-            alias = f"谱面 #{chart['id']}"
-        elif alias_counts[(chart["title"], alias)] > 1:
-            alias = f"{alias} · #{chart['id']}"
-        result[chart["id"]] = f"{chart['title']} [{alias}]"
+    for position, chart in enumerate(charts, start=1):
+        title = chart["title"]
+        label = f"[{position}] {title}"
+        if title_counts[title] > 1:
+            title_positions[title] += 1
+            label += f"[{title_positions[title]}]"
+            if chart["maidata_designer"]:
+                label += f" [{chart['maidata_designer']}]"
+        result[chart["id"]] = label
     return result
 
 
