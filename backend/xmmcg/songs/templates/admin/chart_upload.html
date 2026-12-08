@@ -1,0 +1,37 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'admin/css/forms.css' %}">
+{% endblock %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+  <a href="{% url 'admin:index' %}">首页</a>
+  &rsaquo; 人工上传谱面
+</div>
+{% endblock %}
+
+{% block content %}
+<p>选择投稿账号，代其上传完整谱面。沿用正常投稿的开放时间、名额、合作授权和文件校验规则，保存后自动同步 Net。</p>
+<form method="post" enctype="multipart/form-data">
+  {% csrf_token %}
+  {% if form.errors %}<p class="errornote">请修正以下错误；如需重新提交，请重新选择上传文件。</p>{% endif %}
+  {{ form.non_field_errors }}
+  {% for field in form.hidden_fields %}{{ field.errors }}{{ field }}{% endfor %}
+  <fieldset class="module aligned">
+    {% for field in form.visible_fields %}
+    <div class="form-row{% if field.errors %} errors{% endif %}">
+      {{ field.errors }}
+      <div class="flex-container">
+        <label for="{{ field.id_for_label }}"{% if field.field.required %} class="required"{% endif %}>{{ field.label }}:</label>
+        {{ field }}
+      </div>
+      {% if field.help_text %}<div class="help">{{ field.help_text }}</div>{% endif %}
+    </div>
+    {% endfor %}
+  </fieldset>
+  <div class="submit-row"><input type="submit" class="default" value="上传并同步 Net"></div>
+</form>
+{% endblock %}
