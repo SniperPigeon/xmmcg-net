@@ -1,8 +1,13 @@
-from django import forms
-from rest_framework.exceptions import ValidationError
+from uuid import uuid4
 
-from .models import Chart
+from django import forms
+from django.contrib.auth import get_user_model
+from rest_framework.exceptions import APIException, ValidationError
+
+from .models import Chart, Competition
+from .phases import require_capability
 from .serializers import ChartUploadSerializer
+from .submissions import validate_authors
 
 
 class ChartAdminForm(forms.ModelForm):
@@ -44,4 +49,67 @@ class ChartAdminForm(forms.ModelForm):
                 self.add_error(
                     name, forms.ValidationError([str(item) for item in error.detail])
                 )
+        return cleaned
+
+
+class ChartAdminUploadForm(ChartAdminForm):
+    upload_key = forms.UUIDField(initial=uuid4, widget=forms.HiddenInput)
+    collaborators = forms.ModelMultipleChoiceField(
+        queryset=get_user_model().objects.filter(is_active=True).order_by("username"),
+        required=False,
+        label="合作谱师",
+        help_text="无需选择投稿账号本人；合作授权和名额按所选投稿账号校验。",
+    )
+
+    class Meta:
+        model = Chart
+        fields = (
+            "competition",
+            "user",
+            "collaborators",
+            "title",
+            "designer",
+            "chart_file",
+            "audio_file",
+            "cover_image",
+            "background_video",
+        )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["competition"].queryset = Competition.objects.filter(
+            status="active"
+        )
+        self.fields["competition"].initial = Competition.current()
+        self.fields["user"].queryset = (
+            get_user_model().objects.filter(is_active=True).order_by("username")
+        )
+        self.fields["user"].label = "投稿账号"
+        self.fields["user"].help_text = "谱面归属此账号，并占用此账号的投稿名额。"
+        self.existing_chart = None
+
+    def validate_submission(self):
+        data = self.cleaned_data
+        competition = require_capability("chart_upload", data["competition"].pk)
+        return validate_authors(
+            competition, data["user"], [user.pk for user in data["collaborators"]]
+        )
+
+    def clean(self):
+        cleaned = super().clean()
+        if self.errors:
+            return cleaned
+        existing = Chart.objects.filter(submission_key=cleaned["upload_key"]).first()
+        if existing:
+            if (
+                existing.user_id != cleaned["user"].pk
+                or existing.competition_id != cleaned["competition"].pk
+            ):
+                raise forms.ValidationError("投稿标识已使用，请重新打开上传页面")
+            self.existing_chart = existing
+            return cleaned
+        try:
+            self.validate_submission()
+        except APIException as error:
+            raise forms.ValidationError(error.detail)
         return cleaned

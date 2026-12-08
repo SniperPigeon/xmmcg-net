@@ -1,12 +1,14 @@
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.shortcuts import get_object_or_404
 from django.http import HttpResponse
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import path
+from django.utils import timezone
+from rest_framework.exceptions import APIException
 from .models import (
     Announcement,
     Banner,
@@ -32,7 +34,8 @@ from .draws import run_draw
 from .exports import export_peer_review_scores
 from .majdata_service import sync_chart
 from .bundles import BundleError, chart_bundle_response
-from .admin_forms import ChartAdminForm
+from .admin_forms import ChartAdminForm, ChartAdminUploadForm
+from .uploads import discard_new_assets, store_new_assets
 
 
 @admin.register(Announcement)
@@ -282,8 +285,65 @@ class ChartAdmin(admin.ModelAdmin):
     readonly_fields = ("guid", "submission_key", "created_at", "net_synced_at")
     actions = ["download_charts", "retry_net", "export_scores"]
 
-    def has_add_permission(self, request):
-        return False
+    def add_view(self, request, form_url="", extra_context=None):
+        if not self.has_add_permission(request):
+            raise PermissionDenied
+        form = ChartAdminUploadForm(
+            request.POST if request.method == "POST" else None,
+            request.FILES if request.method == "POST" else None,
+        )
+        if request.method == "POST" and form.is_valid():
+            chart = form.existing_chart
+            if chart is None:
+                chart = form.save(commit=False)
+                chart.submission_key = form.cleaned_data["upload_key"]
+                chart.submitted_at = timezone.now()
+                try:
+                    store_new_assets(chart)
+                    with transaction.atomic():
+                        authors, consents = form.validate_submission()
+                        chart.save()
+                        chart.contributors.set(authors)
+                        CollaborationConsent.objects.filter(
+                            pk__in=[row.pk for row in consents]
+                        ).update(used_by=chart)
+                        self.log_addition(request, chart, [{"added": {}}])
+                except Exception as error:
+                    discard_new_assets(chart)
+                    if isinstance(error, APIException):
+                        form.add_error(None, forms.ValidationError(error.detail))
+                    elif isinstance(error, IntegrityError):
+                        form.add_error(None, "重复投稿，请刷新谱面列表确认上传结果")
+                    else:
+                        raise
+                else:
+                    sync_chart(chart)
+            if not form.errors:
+                level = (
+                    messages.WARNING
+                    if chart.net_sync_status in {"failed", "unknown"}
+                    else messages.SUCCESS
+                )
+                self.message_user(
+                    request,
+                    f"{chart.title}：已为 {chart.user} 投稿；"
+                    f"Net：{chart.get_net_sync_status_display()}。{chart.net_sync_error}",
+                    level=level,
+                )
+                if self.has_view_or_change_permission(request, chart):
+                    return redirect("admin:songs_chart_change", chart.pk)
+                return redirect("admin:index")
+        return TemplateResponse(
+            request,
+            "admin/chart_upload.html",
+            {
+                **self.admin_site.each_context(request),
+                "title": "人工上传谱面",
+                "opts": self.model._meta,
+                "form": form,
+                **(extra_context or {}),
+            },
+        )
 
     def has_delete_permission(self, request, obj=None):
         return (
