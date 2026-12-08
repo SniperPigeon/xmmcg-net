@@ -282,7 +282,13 @@ class ChartAdmin(admin.ModelAdmin):
     )
     list_filter = ("competition", "status", "net_sync_status")
     search_fields = ("title", "designer", "user__username")
-    readonly_fields = ("guid", "submission_key", "created_at", "net_synced_at")
+    readonly_fields = (
+        "guid",
+        "submission_key",
+        "created_at",
+        "net_synced_at",
+        "maidata_designer",
+    )
     actions = ["download_charts", "retry_net", "export_scores"]
 
     def add_view(self, request, form_url="", extra_context=None):

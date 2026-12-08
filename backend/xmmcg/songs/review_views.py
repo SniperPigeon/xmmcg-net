@@ -12,6 +12,7 @@ from .reviews import (
     authors,
     reviewer_ids,
     reviewable_charts,
+    review_display_titles,
     submit_reviews,
 )
 
@@ -21,6 +22,7 @@ from .reviews import (
 def tasks(request):
     person = identity_id(request.user)
     config = Competition.current()
+    display_titles = review_display_titles(config)
     reviews = {
         review.chart_id: review
         for review in PeerReview.objects.filter(
@@ -36,6 +38,7 @@ def tasks(request):
         return {
             "chart_id": chart.pk,
             "title": chart.title,
+            "display_title": display_titles.get(chart.pk, chart.title),
             "allocation_id": allocation.pk if allocation else None,
             "completed": review is not None,
             "score": str(review.score) if review else None,
@@ -68,6 +71,7 @@ def tasks(request):
 @permission_classes([IsAuthenticated])
 def available(request):
     config = Competition.current()
+    display_titles = review_display_titles(config)
     person = identity_id(request.user)
     excluded = set(
         PeerReview.objects.filter(
@@ -81,7 +85,11 @@ def available(request):
     )
     return Response(
         [
-            {"id": chart.pk, "title": chart.title}
+            {
+                "id": chart.pk,
+                "title": chart.title,
+                "display_title": display_titles.get(chart.pk, chart.title),
+            }
             for chart in reviewable_charts(config).exclude(pk__in=excluded)
             if person not in authors(chart)
         ]
