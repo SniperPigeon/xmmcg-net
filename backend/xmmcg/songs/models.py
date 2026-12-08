@@ -393,6 +393,13 @@ class Chart(models.Model):
     designer = models.CharField(
         max_length=100, default="未填写", verbose_name="谱师名义", help_text="谱师名义"
     )
+    maidata_designer = models.TextField(
+        blank=True,
+        default="",
+        editable=False,
+        verbose_name="maidata 谱师名义",
+        help_text="从谱面文件的 &des 解析，用于评分时区分同名歌曲。",
+    )
     status = models.CharField(
         max_length=20,
         choices=STATUS_CHOICES,

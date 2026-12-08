@@ -3,6 +3,7 @@ from pathlib import PurePosixPath
 
 from django.conf import settings
 from rest_framework import serializers
+from .maidata import parse_maidata_designer
 from .models import Announcement, Banner, Chart, CompetitionPhase, Song
 from .submissions import can_retry_sync
 
@@ -74,6 +75,14 @@ class ChartUploadSerializer(AssetValidationMixin, serializers.ModelSerializer):
         finally:
             value.seek(0)
         return value
+
+    def validate(self, attrs):
+        chart_file = attrs["chart_file"]
+        try:
+            attrs["maidata_designer"] = parse_maidata_designer(chart_file.read())
+        finally:
+            chart_file.seek(0)
+        return attrs
 
 
 class ChartSerializer(serializers.ModelSerializer):

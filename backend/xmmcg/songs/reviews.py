@@ -28,6 +28,29 @@ def reviewable_charts(competition):
     )
 
 
+def review_display_titles(competition):
+    charts = list(
+        Chart.objects.filter(competition=competition, status="submitted").values(
+            "id", "title", "maidata_designer"
+        )
+    )
+    title_counts = Counter(chart["title"] for chart in charts)
+    alias_counts = Counter(
+        (chart["title"], chart["maidata_designer"]) for chart in charts
+    )
+    result = {}
+    for chart in charts:
+        if title_counts[chart["title"]] < 2:
+            continue
+        alias = chart["maidata_designer"]
+        if not alias:
+            alias = f"谱面 #{chart['id']}"
+        elif alias_counts[(chart["title"], alias)] > 1:
+            alias = f"{alias} · #{chart['id']}"
+        result[chart["id"]] = f"{chart['title']} [{alias}]"
+    return result
+
+
 def reviewer_ids(competition):
     result = set()
     for chart in reviewable_charts(competition):

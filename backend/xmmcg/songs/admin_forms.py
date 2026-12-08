@@ -4,6 +4,7 @@ from django import forms
 from django.contrib.auth import get_user_model
 from rest_framework.exceptions import APIException, ValidationError
 
+from .maidata import parse_maidata_designer
 from .models import Chart, Competition
 from .phases import require_capability
 from .serializers import ChartUploadSerializer
@@ -49,6 +50,14 @@ class ChartAdminForm(forms.ModelForm):
                 self.add_error(
                     name, forms.ValidationError([str(item) for item in error.detail])
                 )
+        if "chart_file" in self.files and "chart_file" in cleaned:
+            chart_file = cleaned["chart_file"]
+            try:
+                self.instance.maidata_designer = parse_maidata_designer(
+                    chart_file.read()
+                )
+            finally:
+                chart_file.seek(0)
         return cleaned
 
 
