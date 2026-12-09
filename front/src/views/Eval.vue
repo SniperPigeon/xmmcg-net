@@ -14,9 +14,16 @@
               v-if="canReview && isOpen && !loading"
               type="primary"
               :icon="Plus"
-              @click="showExtra"
-              >添加额外谱面</el-button
+              :loading="extraLoading"
+              :aria-expanded="extraVisible"
+              aria-controls="extra-chart-picker"
+              @click="toggleExtra"
             >
+              添加额外谱面
+              <el-icon class="extra-chevron" :class="{ expanded: extraVisible }"
+                ><ArrowDown
+              /></el-icon>
+            </el-button>
           </div>
         </div>
       </template>
@@ -44,6 +51,58 @@
           :closable="false"
           show-icon
         />
+        <el-collapse-transition>
+          <section
+            v-if="canReview && isOpen && extraVisible"
+            id="extra-chart-picker"
+            class="extra-picker"
+            aria-label="选择额外评分谱面"
+          >
+            <el-input
+              v-model="extraSearch"
+              clearable
+              placeholder="搜索谱面"
+              aria-label="搜索谱面"
+              :prefix-icon="Search"
+            />
+            <div class="extra-toolbar">
+              <span aria-live="polite">已选 {{ selected.size }} / {{ available.length }} 张</span>
+              <div class="extra-actions">
+                <el-button :disabled="!filteredAvailable.length" @click="selectAllExtra">
+                  {{ extraSearch.trim() ? '全选搜索结果' : '全选' }}
+                </el-button>
+                <el-button :disabled="!filteredAvailable.length" @click="invertExtra">
+                  {{ extraSearch.trim() ? '反选搜索结果' : '反选' }}
+                </el-button>
+              </div>
+            </div>
+            <el-table
+              :data="filteredAvailable"
+              row-key="id"
+              max-height="360"
+              :empty-text="available.length ? '没有匹配的谱面' : '暂无可添加的谱面'"
+            >
+              <el-table-column label="选择" width="64" align="center">
+                <template #default="{ row }">
+                  <el-checkbox
+                    :model-value="selected.has(row.id)"
+                    :aria-label="`选择 ${row.display_title || row.title}`"
+                    @change="toggleSelection(row.id)"
+                  />
+                </template>
+              </el-table-column>
+              <el-table-column label="谱面">
+                <template #default="{ row }">{{ row.display_title || row.title }}</template>
+              </el-table-column>
+            </el-table>
+            <div class="extra-footer">
+              <el-button @click="extraVisible = false">收起</el-button>
+              <el-button type="primary" :disabled="!selected.size" @click="addExtra">
+                添加所选（{{ selected.size }}）
+              </el-button>
+            </div>
+          </section>
+        </el-collapse-transition>
       </template>
     </el-card>
     <template v-if="!loading">
@@ -101,25 +160,20 @@
         >
       </div>
     </template>
-    <el-dialog v-model="extraVisible" title="添加额外谱面" width="min(90vw, 600px)">
-      <el-select v-model="selected" filterable placeholder="选择谱面" style="width: 100%"
-        ><el-option
-          v-for="chart in available"
-          :key="chart.id"
-          :value="chart.id"
-          :label="chart.display_title || chart.title"
-      /></el-select>
-      <template #footer
-        ><el-button @click="extraVisible = false">取消</el-button
-        ><el-button type="primary" @click="addExtra">添加</el-button></template
-      >
-    </el-dialog>
   </div>
 </template>
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { EditPen, Plus, Document, Download, Check } from '@element-plus/icons-vue'
+import {
+  EditPen,
+  Plus,
+  Document,
+  Download,
+  Check,
+  ArrowDown,
+  Search,
+} from '@element-plus/icons-vue'
 import { getMyReviewTasks, getReviewableCharts, submitReviews, downloadBundle } from '../api'
 const tasks = ref([]),
   loading = ref(true),
@@ -129,8 +183,20 @@ const tasks = ref([]),
 const canReview = ref(false),
   isOpen = ref(false),
   extraVisible = ref(false),
-  selected = ref(null),
-  available = ref([])
+  extraLoading = ref(false),
+  extraSearch = ref(''),
+  selected = ref(new Set()),
+  reviewable = ref([])
+const available = computed(() => {
+  const taskIds = new Set(tasks.value.map((task) => task.chart_id))
+  return reviewable.value.filter((chart) => !taskIds.has(chart.id))
+})
+const filteredAvailable = computed(() => {
+  const query = extraSearch.value.trim().toLowerCase()
+  return available.value.filter((chart) =>
+    (chart.display_title || chart.title).toLowerCase().includes(query),
+  )
+})
 const pending = computed(() => tasks.value.filter((task) => !task.completed))
 const favoriteTotal = computed(() => tasks.value.filter((task) => task.favorite).length)
 const load = async () => {
@@ -151,30 +217,52 @@ const load = async () => {
     loading.value = false
   }
 }
-const showExtra = async () => {
+const toggleExtra = async () => {
+  if (extraLoading.value) return
+  if (extraVisible.value) {
+    extraVisible.value = false
+    return
+  }
+  extraLoading.value = true
   try {
-    const selectedIds = new Set(tasks.value.map((task) => task.chart_id))
-    available.value = (await getReviewableCharts()).filter((chart) => !selectedIds.has(chart.id))
-    selected.value = null
+    reviewable.value = await getReviewableCharts()
+    selected.value = new Set()
+    extraSearch.value = ''
     extraVisible.value = true
   } catch (err) {
     ElMessage.error(err.message)
+  } finally {
+    extraLoading.value = false
   }
 }
+const toggleSelection = (id) => {
+  if (selected.value.has(id)) selected.value.delete(id)
+  else selected.value.add(id)
+}
+const selectAllExtra = () => {
+  filteredAvailable.value.forEach((chart) => selected.value.add(chart.id))
+}
+const invertExtra = () => {
+  filteredAvailable.value.forEach((chart) => toggleSelection(chart.id))
+}
 const addExtra = () => {
-  const chart = available.value.find((chart) => chart.id === selected.value)
-  if (!chart) return
-  tasks.value.push({
-    chart_id: chart.id,
-    title: chart.title,
-    display_title: chart.display_title,
-    completed: false,
-    allocation_id: null,
-    score: undefined,
-    comment: '',
-    favorite: false,
-  })
+  const charts = available.value.filter((chart) => selected.value.has(chart.id))
+  if (!charts.length) return
+  tasks.value.push(
+    ...charts.map((chart) => ({
+      chart_id: chart.id,
+      title: chart.title,
+      display_title: chart.display_title,
+      completed: false,
+      allocation_id: null,
+      score: undefined,
+      comment: '',
+      favorite: false,
+    })),
+  )
+  selected.value = new Set()
   extraVisible.value = false
+  ElMessage.success(`已添加 ${charts.length} 张谱面`)
 }
 const submit = async () => {
   if (pending.value.some((task) => task.score === undefined || task.score === null)) {
@@ -212,6 +300,41 @@ onMounted(load)
 <style scoped>
 .eval-page {
   max-width: 1000px;
+}
+.header-actions {
+  flex-wrap: wrap;
+}
+.extra-chevron {
+  margin-left: 8px;
+  transition: transform 0.2s;
+}
+.extra-chevron.expanded {
+  transform: rotate(180deg);
+}
+.extra-picker {
+  margin-top: 16px;
+}
+.extra-toolbar,
+.extra-actions,
+.extra-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.extra-toolbar {
+  justify-content: space-between;
+  margin: 12px 0;
+}
+.extra-actions .el-button + .el-button {
+  margin-left: 0;
+}
+.extra-footer {
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+.extra-picker :deep(.el-table .cell) {
+  overflow-wrap: anywhere;
 }
 .task {
   margin: 16px 0;
