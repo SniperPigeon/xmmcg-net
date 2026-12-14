@@ -29,12 +29,17 @@ def reviewable_charts(competition):
     )
 
 
+def submitted_charts_in_order(competition):
+    """评分页和比赛表格共用同一届内编号，历史投稿缺提交时间时用创建时间。"""
+    return Chart.objects.filter(competition=competition, status="submitted").order_by(
+        Coalesce("submitted_at", "created_at"), "created_at", "pk"
+    )
+
+
 def review_display_titles(competition):
     """整届序号与同名组内序号共用投稿顺序，不随评委的可见任务变化。"""
     charts = list(
-        Chart.objects.filter(competition=competition, status="submitted")
-        .order_by(Coalesce("submitted_at", "created_at"), "created_at", "pk")
-        .values("id", "title", "maidata_designer")
+        submitted_charts_in_order(competition).values("id", "title", "maidata_designer")
     )
     title_counts = Counter(chart["title"] for chart in charts)
     title_positions = Counter()

@@ -3,7 +3,8 @@
 {% if original %}
 <li><a href="{% url 'admin:songs_competitionphase_changelist' %}?competition__id__exact={{ original.pk }}">比赛阶段</a></li>
 <li><a href="{% url 'admin:songs_chart_changelist' %}?competition__id__exact={{ original.pk }}">本届谱面</a></li>
-<li><a href="{% url 'admin:competition_export' original.pk %}">导出本届成绩</a></li>
+<li><a href="{% url 'admin:competition_export_table' original.pk %}" title="公开前请删除「评分人对照」工作表">导出比赛表格（含评分人对照表）</a></li>
+<li><a href="{% url 'admin:competition_export' original.pk %}">导出本届成绩（实名）</a></li>
 {% if has_change_permission %}
 {% if original.status == 'draft' %}
 <li><a href="{% url 'admin:competition_activate' original.pk %}">启用比赛</a></li>

@@ -1,23 +1,16 @@
-"""
-互评评分汇总导出工具
-
-提供可复用的核心函数，供 admin action 和独立脚本调用。
-
-生成包含两个工作表的 xlsx：
-  - 「评分」    ：每位评分人一列，显示其给每张谱面的分数
-  - 「评分与评语」：每位评分人两列（评分 + 评语），相邻放置
-两表均只包含已投稿的完整谱面，不包含归档的旧半成品。
-"""
+"""按届导出匿名评分及独立对照表，另保留原有实名评分双表。"""
 
 import io
 from collections import defaultdict
 from decimal import Decimal
 
 from openpyxl import Workbook
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from .models import Chart, Competition, PeerReview
+from .models import Chart, Competition, PeerReview, PeerReviewAllocation
+from .reviews import submitted_charts_in_order
 
 # 样式常量
 _FILL_TITLE = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
@@ -46,6 +39,183 @@ def safe_cell(value):
         if isinstance(value, str) and value.startswith(("=", "+", "-", "@"))
         else value
     )
+
+
+def export_competition_table(competition: Competition) -> bytes:
+    """按当前进度导出整届比赛，不依赖活跃比赛、评分开关或完成度。"""
+    charts = list(
+        submitted_charts_in_order(competition)
+        .select_related("user")
+        .prefetch_related("contributors")
+    )
+    reviewers, reviews = _competition_reviews([chart.pk for chart in charts])
+    workbook = Workbook()
+    summary = workbook.active
+    summary.title = "比赛汇总"
+    columns = _competition_headers(summary, competition.name, reviewers)
+    by_author = defaultdict(list)
+
+    for position, chart in enumerate(charts, 1):
+        row = position + 2
+        authors = [chart.user.username] + sorted(
+            user.username
+            for user in chart.contributors.all()
+            if user.pk != chart.user_id
+        )
+        for name in authors:
+            if len(authors) == 1:
+                role = "独立投稿"
+            else:
+                role = "合作投稿者" if name == chart.user.username else "合作谱师"
+            by_author[name].append(
+                (position, chart.title, chart.maidata_designer, role)
+            )
+        entries = reviews[chart.pk]
+        _write_cells(
+            summary,
+            row,
+            1,
+            [
+                position,
+                chart.title,
+                chart.maidata_designer,
+                "、".join(authors),
+                len(entries),
+                trimmed_mean([r["score"] for r in entries]),
+                sum(r["favorite"] for r in entries),
+            ],
+        )
+        # 只创建有评分的单元格，避免为每张谱面分配整届的空单元格。
+        for review in entries:
+            col = columns[review["reviewer_id"]]
+            _write_cells(summary, row, col, [review["score"], review["comment"]])
+    summary.auto_filter.ref = (
+        f"A2:{get_column_letter(summary.max_column)}{summary.max_row}"
+    )
+
+    lookup = _lookup_sheet(
+        workbook,
+        "评分人对照",
+        "含评分人身份，公开前请删除本表",
+        ["匿名ID", "账号ID", "用户名"],
+        [16, 14, 32],
+        reviewers,
+    )
+    lookup.sheet_properties.tabColor = "DC6B26"
+
+    _lookup_sheet(
+        workbook,
+        "谱师反查",
+        "谱师参与的谱面",
+        ["谱师账号", "谱面ID", "曲名", "谱师名义", "参与方式"],
+        [24, 12, 30, 26, 18],
+        (
+            (name, *entry)
+            for name in sorted(by_author, key=str.casefold)
+            for entry in by_author[name]
+        ),
+    )
+
+    output = io.BytesIO()
+    workbook.save(output)
+    return output.getvalue()
+
+
+def _competition_reviews(chart_ids):
+    # 已分配但未交卷的评分人也有列。额外评分可能没有对应任务。
+    events = list(
+        PeerReviewAllocation.objects.filter(chart_id__in=chart_ids)
+        .order_by()
+        .values_list("allocated_at", "reviewer_id", "reviewer__username")
+    )
+    reviews = defaultdict(list)
+    for review in (
+        PeerReview.objects.filter(chart_id__in=chart_ids)
+        .order_by()
+        .values(
+            "chart_id",
+            "created_at",
+            "reviewer_id",
+            "reviewer__username",
+            "score",
+            "comment",
+            "favorite",
+        )
+    ):
+        events.append(
+            (review["created_at"], review["reviewer_id"], review["reviewer__username"])
+        )
+        reviews[review["chart_id"]].append(review)
+
+    # 按本届首次收到任务或提交评分的时间编号，后加入的评分人排在已有编号之后。
+    names = {}
+    for _, uid, name in sorted(events):
+        names.setdefault(uid, name)
+    reviewers = [(alias, uid, names[uid]) for alias, uid in enumerate(names, 1)]
+    return reviewers, reviews
+
+
+def _competition_headers(summary, name, reviewers):
+    headers = ["ID", "曲名", "谱师名义", "谱师", "评分数", "去高低均分", "真爱票数"]
+    widths = [9, 30, 26, 28, 12, 17, 13]
+    _style_title_row(summary, 1, len(headers), f"比赛汇总（{_excel_text(name)}）")
+    summary.append(headers)
+    for cell in summary[2]:
+        _style_header_cell(cell)
+    columns = {}
+    for alias, uid, _ in reviewers:
+        col = len(widths) + 1
+        columns[uid] = col
+        summary.merge_cells(
+            start_row=1, end_row=1, start_column=col, end_column=col + 1
+        )
+        _style_header_cell(summary.cell(1, col, alias))
+        _style_header_cell(summary.cell(2, col, "评分"), _FILL_SUBHDR)
+        _style_header_cell(summary.cell(2, col + 1, "评语"), _FILL_SUBHDR)
+        widths.extend([12, 44])
+    _set_col_widths(summary, widths)
+    summary.freeze_panes = "C3"
+    summary.row_dimensions[2].height = 21
+    return columns
+
+
+def _lookup_sheet(workbook, name, title, headers, widths, rows):
+    sheet = workbook.create_sheet(name)
+    _style_title_row(sheet, 1, len(headers), title)
+    sheet.append(headers)
+    for cell in sheet[2]:
+        _style_header_cell(cell)
+    _set_col_widths(sheet, widths)
+    sheet.freeze_panes = "A3"
+    sheet.row_dimensions[2].height = 21
+    for row, values in enumerate(rows, 3):
+        _write_cells(sheet, row, 1, values)
+    sheet.auto_filter.ref = f"A2:{get_column_letter(len(headers))}{sheet.max_row}"
+    return sheet
+
+
+def _excel_text(value):
+    # 谱面文件和评语可能含有 XML 不接受的控制字符。
+    return (
+        ILLEGAL_CHARACTERS_RE.sub("", value).replace("\ufffe", "").replace("\uffff", "")
+    )
+
+
+def _write_cells(sheet, row, column, values):
+    for col, value in enumerate(values, column):
+        cell = sheet.cell(row, col)
+        if isinstance(value, str):
+            cell.value = _excel_text(value)
+            # 显式存为文本，保留以 = 等符号开头的原文，避免 Excel 执行公式。
+            cell.data_type = "s"
+            cell.alignment = _ALIGN_LEFT
+        else:
+            cell.value = value
+            cell.alignment = _ALIGN_CENTER
+            if isinstance(value, Decimal):
+                cell.number_format = "0.00"
+        if row % 2 == 0:
+            cell.fill = _FILL_ROW_EVEN
 
 
 def export_peer_review_scores(chart_ids=None, *, competition=None) -> bytes:
@@ -125,7 +295,7 @@ def _preferred_name(user, fallback: str) -> str:
     return fallback
 
 
-def trimmed_mean(scores: list) -> float | None:
+def trimmed_mean(scores: list) -> Decimal | None:
     """去掉最高分和最低分后的平均值（各去一个）。
     - n >= 3：去一高一低后平均，保留两位小数
     - n == 2：直接平均两分

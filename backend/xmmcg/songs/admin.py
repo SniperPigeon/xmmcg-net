@@ -31,11 +31,19 @@ from .competitions import (
 )
 from .reviews import allocate_reviews
 from .draws import run_draw
-from .exports import export_peer_review_scores
+from .exports import export_competition_table, export_peer_review_scores
 from .majdata_service import sync_chart
 from .bundles import BundleError, chart_bundle_response
 from .admin_forms import ChartAdminForm, ChartAdminUploadForm
 from .uploads import discard_new_assets, store_new_assets
+
+
+def _xlsx_response(content, filename):
+    return HttpResponse(
+        content,
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"'},
+    )
 
 
 @admin.register(Announcement)
@@ -87,6 +95,7 @@ class CompetitionAdmin(admin.ModelAdmin):
     list_display = ("name", "status", "activated_at", "archived_at")
     list_filter = ("status",)
     search_fields = ("name",)
+    actions = ["export_selected_competition"]
     readonly_fields = ("status", "created_at", "activated_at", "archived_at")
 
     def get_fields(self, request, obj=None):
@@ -135,6 +144,11 @@ class CompetitionAdmin(admin.ModelAdmin):
                 "<int:competition_id>/export/",
                 self.admin_site.admin_view(self.export),
                 name="competition_export",
+            ),
+            path(
+                "<int:competition_id>/export-table/",
+                self.admin_site.admin_view(self.export_table),
+                name="competition_export_table",
             ),
         ] + super().get_urls()
 
@@ -212,14 +226,32 @@ class CompetitionAdmin(admin.ModelAdmin):
         competition = get_object_or_404(Competition, pk=competition_id)
         if not self.has_view_permission(request, competition):
             raise PermissionDenied
-        response = HttpResponse(
+        return _xlsx_response(
             export_peer_review_scores(competition=competition),
-            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            f"scores-{competition.pk}",
         )
-        response["Content-Disposition"] = (
-            f'attachment; filename="scores-{competition.pk}.xlsx"'
+
+    @admin.action(
+        description="导出比赛表格（单届，含评分人对照表）", permissions=["view"]
+    )
+    def export_selected_competition(self, request, queryset):
+        try:
+            competition = queryset.get()
+        except (Competition.DoesNotExist, Competition.MultipleObjectsReturned):
+            self.message_user(request, "请只选择一届比赛导出", level=messages.ERROR)
+            return
+        return self._table_response(request, competition)
+
+    def export_table(self, request, competition_id):
+        competition = get_object_or_404(Competition, pk=competition_id)
+        return self._table_response(request, competition)
+
+    def _table_response(self, request, competition):
+        if not self.has_view_permission(request, competition):
+            raise PermissionDenied
+        return _xlsx_response(
+            export_competition_table(competition), f"competition-{competition.pk}"
         )
-        return response
 
 
 @admin.register(CompetitionPhase)
@@ -413,12 +445,9 @@ class ChartAdmin(admin.ModelAdmin):
 
     @admin.action(description="导出评分与评语", permissions=["view"])
     def export_scores(self, request, queryset):
-        response = HttpResponse(
-            export_peer_review_scores(queryset.values_list("id", flat=True)),
-            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        return _xlsx_response(
+            export_peer_review_scores(queryset.values_list("id", flat=True)), "scores"
         )
-        response["Content-Disposition"] = 'attachment; filename="scores.xlsx"'
-        return response
 
     @admin.action(description="批量下载所选谱面（ZIP）", permissions=["view"])
     def download_charts(self, request, queryset):
